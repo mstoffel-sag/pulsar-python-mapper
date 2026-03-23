@@ -18,8 +18,7 @@ from c8y_tk.app import SubscriptionListener
 from flask import Flask, jsonify
 from pprint import pformat
 # Use the stdlib threading module for background tasks
-
-
+from concurrent.futures import ThreadPoolExecutor
 
 # Configure logging
 log_level = os.getenv('LOG_LEVEL', 'INFO').upper()
@@ -44,6 +43,7 @@ class PulsarCumulocityBridge:
         self.pulsar_clients = {}  # tenant_id -> {'client': pulsar.Client, 'consumer': pulsar.Consumer, 'c8y_client': CumulocityApi}
         self.subscription_listener: Optional[SubscriptionListener] = None
         self.device_cache = {}  # {tenant_id -> {external_id -> Device}}
+        self._executor = ThreadPoolExecutor(max_workers=10)  # Bounded thread pool
         
     def initialize_subscription_listener(self):
         """Initialize Cumulocity connection"""
@@ -129,29 +129,22 @@ class PulsarCumulocityBridge:
     def message_listener(self, tenant_id: str, c8y_api: CumulocityApi, consumer, message):
         """Callback function for processing incoming Pulsar messages for a specific tenant"""
         try:
-            # Get raw message data
             propertys = message.properties()
             client_id = propertys.get('clientID', None)
             topic = propertys.get('topic', None)
 
-            # Filter message by topic. You could also use a regular expression here for wildcard matching.
             if not topic == 'mytopic':
                 logger.info(f"Tenant {tenant_id}: Ignoring message from topic: {topic}")
                 consumer.acknowledge(message)
                 return
             else:
-                # Process the message in a separate thread to avoid blocking the listener
-                t = threading.Thread(
-                    target=self.process_message,
-                    args=(tenant_id, c8y_api, consumer, topic, client_id, message),
-                    daemon=True,
+                self._executor.submit(
+                    self.process_message,
+                    tenant_id, c8y_api, consumer, topic, client_id, message
                 )
-                t.start()
-                # Acknowledge the message
-                consumer.acknowledge(message)
 
         except Exception as e:
-            consumer.acknowledge(message)
+            consumer.negative_acknowledge(message)
             logger.error(f"Tenant {tenant_id}: Error processing message: {e}")
 
     def process_message(self, tenant_id: str, c8y_api: CumulocityApi, consumer: pulsar.Consumer, topic: str, client_id: str, message: any):
@@ -160,7 +153,6 @@ class PulsarCumulocityBridge:
             raw_data = message.data()
             logger.info(f"Raw message (length={len(raw_data)}): {raw_data[:200]}")
             
-            # Decode message
             decoded_message = raw_data.decode('utf-8')
             try:
                 message_data = json.loads(decoded_message)
@@ -169,11 +161,6 @@ class PulsarCumulocityBridge:
                 consumer.negative_acknowledge(message)
                 return
 
-            # Now we have the challenge to check whether the device already exists in Cumulocity. If not, we have create it. 
-            # We will use the the identity api (externalId) for that. The externalId has a type we will use the default type c8y_Serial for that.
-            # We also assume that the clientID from Pulsar is the unique identifier for the device. If the unique identifier is located somewhere else
-            # E.g. in the topic of payload you have to adjust the code accordingly.
-
             if client_id:
                 external_id = client_id
             else:
@@ -181,28 +168,16 @@ class PulsarCumulocityBridge:
                 consumer.negative_acknowledge(message)
                 return
             
-            # Check if device exists
             device = self.get_device(c8y_api, external_id)
             if device is None:
                 logger.error(f"Tenant {tenant_id}: Device with external ID {external_id} could not be created or retrieved.")
                 consumer.negative_acknowledge(message)
                 return
             
-            # Now we have the device, we can create a measurement.
-            # For this example, we assume the message contains temperature and pressure data.
-            # We assume the message send to the MQTT-Service contains measurement data in a specific format like: 
-            # {
-            #   "timestamp": "2026-01-14T12:00:00Z",
-            #   "temperature":  23.5,
-            #   "pressure": 90
-            # }
-            # You have to adjust the code accordingly if your message format is different.
-
             time = datetime.fromisoformat(message_data.get('timestamp'))
             temperature = message_data.get('temperature')
             pressure = message_data.get('pressure')
 
-            # Try creating measurement, retry once if device was deleted (422 error)
             for attempt in range(2):
                 measurement = Measurement(type='TempPress', source=device.id, time=time,
                            TempPress={'temperature': {'value': temperature, 'unit': '°C'},
@@ -210,6 +185,7 @@ class PulsarCumulocityBridge:
                 try:
                     c8y_api.measurements.create(measurement)
                     logger.info(f"Tenant {tenant_id}: Sent measurement for device {device.id}\n{pformat(measurement.to_json())}")
+                    consumer.acknowledge(message)
                     break
                 except Exception as e:
                     if attempt == 0 and ('422' in str(e) or 'Unprocessable Entity' in str(e)):
@@ -345,6 +321,7 @@ class PulsarCumulocityBridge:
                 logger.error(f"Error closing Pulsar connections for tenant {tenant_id}: {e}")
         
         self.pulsar_clients.clear()
+        self._executor.shutdown(wait=True)
         logger.info("Bridge stopped")
 
 
