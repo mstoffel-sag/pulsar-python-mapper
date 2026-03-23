@@ -144,7 +144,7 @@ class PulsarCumulocityBridge:
                 )
 
         except Exception as e:
-            consumer.negative_acknowledge(message)
+            consumer.acknowledge(message)  # Unrecoverable: discard
             logger.error(f"Tenant {tenant_id}: Error processing message: {e}")
 
     def process_message(self, tenant_id: str, c8y_api: CumulocityApi, consumer: pulsar.Consumer, topic: str, client_id: str, message: any):
@@ -158,20 +158,20 @@ class PulsarCumulocityBridge:
                 message_data = json.loads(decoded_message)
             except json.JSONDecodeError:
                 logger.error(f"Tenant {tenant_id}: Failed to decode JSON message: {decoded_message}")
-                consumer.negative_acknowledge(message)
+                consumer.acknowledge(message)  # Unrecoverable: discard
                 return
 
             if client_id:
                 external_id = client_id
             else:
                 logger.error(f"Tenant {tenant_id}: No clientID property found in message")
-                consumer.negative_acknowledge(message)
+                consumer.acknowledge(message)  # Unrecoverable: discard
                 return
             
             device = self.get_device(c8y_api, external_id)
             if device is None:
                 logger.error(f"Tenant {tenant_id}: Device with external ID {external_id} could not be created or retrieved.")
-                consumer.negative_acknowledge(message)
+                consumer.acknowledge(message)  # Unrecoverable: discard
                 return
             
             time = datetime.fromisoformat(message_data.get('timestamp'))
