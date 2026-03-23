@@ -38,7 +38,25 @@ C8Y_MICROSERVICE_ISOLATION=MULTI_TENANT
 C8Y_BASEURL_PULSAR=pulsar+ssl://<tenant-id>.eu-latest.cumulocity.com:6651
 ```
 
-You can also use the `create_env.sh` script to generate a `.env` file with the required environment variables for local development. Do set-session for the c8y CLI before running the script.
+You can also use the `create_env.sh` script to generate a `.env` file with the required environment variables for local development. Do set-session for the c8y CLI before running the script and run it like this:
+
+```bash
+./create_env.sh <microservice-name>
+```
+
+Create a virtual environment and install the required dependencies using pip:
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+You can now run the microservice locally using the debugger or just by running :
+
+```bash
+python pulsar-python-mapper-ms.py
+```
 
 When the microservice is deployed to Cumulocity, the environment variables are automatically set based on the microservice configuration.
 
